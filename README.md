@@ -21,6 +21,10 @@ This project demonstrates an **end-to-end MLOps pipeline** for a containerized *
 
 ## 🏗️ Architecture and Pipeline Flow
 
+### 0. Architecture history
+Previous version is tagged with: v1.0-ec2-ssm
+The current version does not use EC2 and SSM, the goal is to keep the deployment free of any charges from AWS.
+
 The project is structured around two interconnected GitHub Actions pipelines, ensuring reliable and repeatable operations:
 
 ### 1. Training & Artifact Pipeline (CI/CT)
@@ -55,3 +59,17 @@ The successful deployment of this pipeline required solving several complex, rea
 * **Secrets Management:** Mastered the complex transfer of sensitive data: successfully passing **GitHub Secrets** (e.g., `GITHUB_TOKEN`, `AWS_REGION`) from the GitHub Actions runner environment into the executed **Docker Compose** environment variables on the remote EC2 host.
 * **Application Health:** Diagnosed and corrected application startup flaws, ensuring the FastAPI backend correctly initializes the model from S3 within its Uvicorn **`@app.on_event("startup")`** sequence before accepting traffic.
 * **Networking Security:** Secured the deployment host by relying on **AWS SSM** for command execution and limiting external access solely to the necessary **Streamlit port (8501)** via the **Security Group**.
+
+### Quick setup and Torch installation for local training on GTX 1060:
+``` python
+-conda create --name mnist_aws
+
+conda activate mnist_aws
+
+conda install python=3.12
+
+python -m pip install torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu118
+
+python src/train.py --epochs 1
+
+```
