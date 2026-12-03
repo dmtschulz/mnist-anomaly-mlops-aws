@@ -1,0 +1,4 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Lets tests import the app package from the repository root.
+pythonpath = ["."]
