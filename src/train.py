@@ -78,16 +78,15 @@ def train(model: nn.Module, loader: DataLoader, epochs: int, lr: float) -> None:
             pbar.set_postfix(loss=f"{loss.item():.4f}")
 
 
-def evaluate(model: nn.Module, loader: DataLoader) -> float:
-    """Mean squared reconstruction error over all images in the loader."""
+def reconstruction_errors(model: nn.Module, loader: DataLoader) -> torch.Tensor:
+    """Mean squared error per image: the same anomaly score the API returns."""
     model.eval()
-    total, count = 0.0, 0
+    errors = []
     with torch.no_grad():
         for batch, _ in loader:
             batch = batch.to(DEVICE)
-            total += loss_fn(model(batch), batch).item() * batch.size(0)
-            count += batch.size(0)
-    return total / max(count, 1)
+            errors.append(((model(batch) - batch) ** 2).mean(dim=(1, 2, 3)).cpu())
+    return torch.cat(errors)
 
 
 def save_checkpoint(model: Autoencoder, path: Path) -> None:
@@ -117,6 +116,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--h-dim", type=int, default=32, help="Bottleneck size.")
     parser.add_argument("--n-wide", type=int, default=2048, help="Hidden layer size.")
+    parser.add_argument(
+        "--threshold-percentile", type=float, default=99.0,
+        help="Percentile of test-set errors used as the anomaly threshold.",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--output-dir", type=Path, default=Path("models"))
@@ -131,14 +134,24 @@ def main(argv: list[str] | None = None) -> None:
     train_loader, test_loader = get_data_loaders(args.data_dir, args.batch_size)
     model = Autoencoder(h=args.h_dim, n_wide=args.n_wide).to(DEVICE)
     train(model, train_loader, args.epochs, args.lr)
-    test_loss = evaluate(model, test_loader)
-    log.info("Test loss: %.6f", test_loss)
+    errors = reconstruction_errors(model, test_loader)
+    test_loss = errors.mean().item()
+    # MNIST test digits are all normal, so this percentile is the score above
+    # which an image is less typical than that share of normal digits.
+    threshold = torch.quantile(errors, args.threshold_percentile / 100).item()
+    log.info("Test loss: %.6f, threshold (p%g): %.6f", test_loss, args.threshold_percentile, threshold)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     model_path = args.output_dir / "candidate_model.pth"
     metrics_path = args.output_dir / "metrics.json"
     save_checkpoint(model, model_path)
-    metrics = {"test_loss": test_loss, "epochs": args.epochs, "model_config": model.config}
+    metrics = {
+        "test_loss": test_loss,
+        "threshold": threshold,
+        "threshold_percentile": args.threshold_percentile,
+        "epochs": args.epochs,
+        "model_config": model.config,
+    }
     metrics_path.write_text(json.dumps(metrics, indent=2))
     log.info("Saved %s and %s", model_path, metrics_path)
 
