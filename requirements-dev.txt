@@ -1,5 +1,5 @@
 -r requirements-backend.txt
 pytest==9.2.0
-httpx==0.29.0
+httpx2==2.17.0
 # Builds a tiny ONNX model inside the tests; real models are never committed.
 onnx==1.23.2
