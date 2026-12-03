@@ -21,8 +21,8 @@ log = logging.getLogger(__name__)
 state: dict = {}
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+def load_model() -> None:
+    """Load the model into `state`. Failures are logged, not raised."""
     try:
         model_path, metrics = resolve_model()
         state["session"] = load_session(model_path)
@@ -33,6 +33,12 @@ async def lifespan(app: FastAPI):
     except Exception:
         # Keep the service up so /health can report the failure with a 503.
         log.exception("Model failed to load")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Used by uvicorn. On Lambda, app/lambda_handler.py loads the model instead.
+    load_model()
     yield
     state.clear()
 

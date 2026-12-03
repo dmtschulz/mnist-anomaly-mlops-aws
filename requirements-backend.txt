@@ -4,5 +4,6 @@ python-multipart==0.0.34
 onnxruntime==1.32.0
 numpy==2.5.5
 pillow==13.0.0
+mangum==0.22.0
 # boto3 is not listed: the Lambda runtime ships it, and local runs use MODEL_PATH.
 # Install it separately only to load the model from S3 outside Lambda.
