@@ -4,7 +4,7 @@
     python src/export_onnx.py --checkpoint models/candidate_model.pth
 
     # checkpoint in S3; the ONNX file is uploaded back to S3
-    python src/export_onnx.py --s3-bucket my-bucket --s3-key models/best_model.pth
+    python src/export_onnx.py --s3-bucket my-bucket
 """
 
 import argparse
@@ -61,8 +61,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--checkpoint", type=Path, default=Path("models/candidate_model.pth"))
     parser.add_argument("--output", type=Path, default=Path("models/model.onnx"))
     parser.add_argument("--s3-bucket", help="Read the checkpoint from S3 and upload the ONNX file.")
-    parser.add_argument("--s3-key", default="models/best_model.pth")
-    parser.add_argument("--s3-onnx-key", default="models/best_model.onnx")
+    # The candidate is exported before gating, so promotion moves the
+    # checkpoint, the ONNX model and the metrics together.
+    parser.add_argument("--s3-key", default="models/candidate_model.pth")
+    parser.add_argument("--s3-onnx-key", default="models/candidate_model.onnx")
     args = parser.parse_args(argv)
 
     if not args.s3_bucket:
