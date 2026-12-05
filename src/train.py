@@ -68,14 +68,19 @@ def train(model: nn.Module, loader: DataLoader, epochs: int, lr: float) -> None:
     optimizer = optim.Adam(model.parameters(), lr=lr)
     model.train()
     for epoch in range(1, epochs + 1):
-        pbar = tqdm(loader, desc=f"Epoch {epoch}/{epochs}")
+        # disable=None hides the bar when output is not a terminal (CI logs),
+        # where every update would otherwise become a separate line.
+        pbar = tqdm(loader, desc=f"Epoch {epoch}/{epochs}", disable=None)
+        total = 0.0
         for batch, _ in pbar:
             batch = batch.to(DEVICE)
             optimizer.zero_grad()
             loss = loss_fn(model(batch), batch)
             loss.backward()
             optimizer.step()
+            total += loss.item()
             pbar.set_postfix(loss=f"{loss.item():.4f}")
+        log.info("Epoch %d/%d: mean train loss %.6f", epoch, epochs, total / len(loader))
 
 
 def reconstruction_errors(model: nn.Module, loader: DataLoader) -> torch.Tensor:
