@@ -13,6 +13,21 @@ import gradio as gr
 import requests
 from PIL import Image
 
+try:
+    import spaces  # only available on Hugging Face ZeroGPU Spaces
+except ImportError:
+    spaces = None
+
+if spaces is not None:
+    # ZeroGPU Spaces refuse to start without at least one @spaces.GPU function,
+    # and the free tier offers no CPU hardware for Gradio. Inference runs on
+    # AWS Lambda, so this function only passes that check: it is never called
+    # and uses no GPU quota.
+    @spaces.GPU
+    def _zero_gpu_placeholder() -> None:
+        pass
+
+
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000/").rstrip("/")
 TIMEOUT = 30  # seconds: the first request after an idle period hits a Lambda cold start
 
