@@ -1,176 +1,64 @@
-# .github/workflows/train.yml
+name: Train, export and gate
 
-name: MLOps Training Pipeline
+# Thin wrapper around the same scripts that run locally: train a candidate,
+# export it to ONNX, then promote it in S3 only if it beats the current model.
 
 on:
-  # Запуск вручную для контроля, или по расписанию (schedule)
   workflow_dispatch:
     inputs:
-      s3_bucket:
-        description: 'S3 bucket for data/artifacts'
-        required: true
-        default: 'anomaly-mlops-mnist-data'
       epochs:
-        description: 'Number of training epochs'
-        required: false
-        default: '1' # Устанавливаем 1 для быстрого теста
-        
-# --- ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ ---
-env:
-  # Используем входные данные или дефолтные значения
-  S3_BUCKET_NAME: ${{ github.event.inputs.s3_bucket || 'anomaly-mlops-mnist-data' }}
-  TRAINING_EPOCHS: ${{ github.event.inputs.epochs || '1' }}
-  
-  # Наш EC2 инстанс
-  EC2_INSTANCE_NAME: MNIST-Anomaly-MLOps-Train-Worker
-  
-  # Никнейм для GHCR (если он отличается от github.actor)
-  # Мы используем github.actor для простоты, но оставляем возможность замены
-  GHCR_USERNAME: ${{ github.actor }} 
+        description: Number of training epochs
+        default: "10"
+
+# Two runs at once could race on promoting the "best" model.
+concurrency: train
+
+permissions:
+  contents: read
+  id-token: write # lets the job request a GitHub OIDC token for AWS
 
 jobs:
-  # 1. BUILD AND PUBLISH TRAINER IMAGE
-  build_and_push_trainer:
+  train:
     runs-on: ubuntu-latest
-    
-    permissions:
-      contents: read 
-      packages: write 
-      
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Log in to GitHub Container Registry (GHCR)
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }} 
-
-      - name: Determine Docker Tag for Trainer
-        id: meta_train
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.actor }}/mnist-anomaly-mlops-trainer 
-          tags: |
-            type=raw,value=latest
-            type=sha,format=short
-
-      - name: Build and Push Docker Image (Trainer)
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: ./Dockerfile.train 
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta_train.outputs.tags }}
-          labels: ${{ steps.meta_train.outputs.labels }}
-
-  # 2. TRIGGER REMOTE TRAINING AND PUBLISH MODEL
-  
-  train_on_ec2:
-    runs-on: ubuntu-latest
-    #needs: [build_and_push_trainer] # Ждем успешной сборки
-    
-    # Настраиваем переменные окружения AWS
+    timeout-minutes: 30
     env:
-      AWS_REGION: ${{ secrets.AWS_REGION }}
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
 
     steps:
-      - name: Configure AWS Credentials
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-train.txt
+
+      - name: Install dependencies (CPU-only PyTorch)
+        run: >
+          pip install -r requirements-train.txt
+          --index-url https://download.pytorch.org/whl/cpu
+          --extra-index-url https://pypi.org/simple
+
+      - name: Get temporary AWS credentials through OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          # Используем ключи, которые вы сохранили в Secrets
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
-          
-      - name: Start EC2 Instance
-        id: start_ec2
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Train candidate
+        run: python src/train.py --epochs ${{ inputs.epochs }} --s3-bucket "$S3_BUCKET"
+
+      - name: Export candidate to ONNX
+        run: python src/export_onnx.py --s3-bucket "$S3_BUCKET"
+
+      - name: Promote candidate if it is better
+        id: gate
+        run: python src/gating.py --s3-bucket "$S3_BUCKET"
+
+      - name: Summary
         run: |
-          echo "Starting EC2 instance ${{ env.EC2_INSTANCE_NAME }}..."
-          # Получаем ID инстанса по тегу Name
-          INSTANCE_ID=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=${{ env.EC2_INSTANCE_NAME }}" --query "Reservations[].Instances[].InstanceId" --output text)
-          
-          # Запускаем инстанс
-          aws ec2 start-instances --instance-ids "$INSTANCE_ID"
-          
-          echo "Waiting for EC2 instance to be ready (up to 20s)..."
-          # Даем инстансу время на запуск и подключение к SSM
-          sleep 20 
-
-      - name: Run Training via AWS SSM
-        id: run_ssm_command
-        # Ключевой шаг: отправляем команду Docker на EC2
-        run: |
-          INSTANCE_ID=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=${{ env.EC2_INSTANCE_NAME }}" --query "Reservations[].Instances[].InstanceId" --output text)
-          IMAGE_PATH="ghcr.io/${{ env.GHCR_USERNAME }}/${{ github.event.repository.name }}-trainer:latest"
-          # Формируем команду Docker с аргументами
-          DOCKER_CMD="docker pull $IMAGE_PATH && \
-          docker run --rm \
-          $IMAGE_PATH \
-          --s3-bucket ${{ env.S3_BUCKET_NAME }} \
-          --epochs ${{ env.TRAINING_EPOCHS }}"
-          
-          echo "Sending command: $DOCKER_CMD"
-          
-          # Отправляем команду через SSM
-          aws ssm send-command \
-            --instance-ids "$INSTANCE_ID" \
-            --document-name "AWS-RunShellScript" \
-            --parameters commands="$DOCKER_CMD" \
-            --comment "Run MLOps Training Pipeline" \
-            --output text --query "Command.CommandId" > command_id.txt
-            
-          COMMAND_ID=$(cat command_id.txt)
-          echo "Sent SSM command: $COMMAND_ID. Waiting for execution..."
-          
-          aws ssm wait command-executed --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID"
-
-          echo "SSM command finished. Retrieving output..."
-          # Получаем вывод команды (логи тренировки)
-          aws ssm get-command-invocation --command-id $COMMAND_ID --instance-id $INSTANCE_ID --query "StandardOutputContent" --output text
-
-      - name: Stop EC2 Instance
-        if: always() # Останавливаем даже если тренировка провалилась (чтобы сэкономить деньги)
-        run: |
-          echo "Stopping EC2 instance..."
-          INSTANCE_ID=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=${{ env.EC2_INSTANCE_NAME }}" --query "Reservations[].Instances[].InstanceId" --output text)
-          aws ec2 stop-instances --instance-ids "$INSTANCE_ID"
-          echo "EC2 instance stopped."
-
-  # 3. GATING (АВТОМАТИЧЕСКИЙ КОНТРОЛЬ КАЧЕСТВА)
-  gating_and_publish:
-    runs-on: ubuntu-latest
-    needs: [train_on_ec2] # Запускаем только после успешной тренировки
-    
-    # Настраиваем переменные окружения
-    env:
-      AWS_REGION: ${{ secrets.AWS_REGION }}
-      S3_BUCKET_NAME: anomaly-mlops-mnist-data # Используем ваше имя бакета
-
-    steps:
-      - name: Checkout Code (for access to src/gating.py)
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
-      - name: Install Dependencies for Gating (Boto3)
-        run: pip install boto3
-
-      - name: Configure AWS Credentials for Runner
-        # Настраиваем AWS-права для Runner, чтобы он мог читать/писать в S3
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
-          
-      - name: Gating, Compare Metrics and Promote Model in S3
-        id: gating_step
-        # Используем современный способ захвата output (v2)
-        run: python src/gating.py --s3-bucket ${{ env.S3_BUCKET_NAME }}
+          echo "### Candidate metrics" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat models/metrics.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "Promoted: **${{ steps.gate.outputs.promoted }}**" >> "$GITHUB_STEP_SUMMARY"
