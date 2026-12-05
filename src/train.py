@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> None:
         "epochs": args.epochs,
         "model_config": model.config,
     }
-    metrics_path.write_text(json.dumps(metrics, indent=2))
+    metrics_path.write_text(json.dumps(metrics, indent=2) + "\n")
     log.info("Saved %s and %s", model_path, metrics_path)
 
     if args.s3_bucket:
