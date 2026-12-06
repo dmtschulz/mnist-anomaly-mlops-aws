@@ -69,6 +69,15 @@ and white mark the parts it could not redraw.
 
 ## Run locally
 
+With Docker, once `models/model.onnx` exists (see the training steps below), the
+API and the UI start without AWS credentials:
+
+```bash
+docker compose up --build    # UI at http://127.0.0.1:7860, API at http://127.0.0.1:8000
+```
+
+Without Docker:
+
 ```bash
 conda create --name mnist_aws python=3.12
 conda activate mnist_aws
