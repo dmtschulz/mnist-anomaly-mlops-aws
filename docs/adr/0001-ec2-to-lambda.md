@@ -9,7 +9,7 @@ all the time.
 
 **Decision.** Serve the model from AWS Lambda (zip package, Function URL) on
 ONNX Runtime instead of PyTorch. Run the same `src/train.py` locally and in
-GitHub Actions. Host the Streamlit UI on Hugging Face Spaces. Keep artifacts in
+GitHub Actions. Host the Gradio UI on Hugging Face Spaces. Keep artifacts in
 S3, and let CI authenticate to AWS through OIDC.
 
 **Alternatives.** A Lambda container image needs ECR, whose storage is billed.
