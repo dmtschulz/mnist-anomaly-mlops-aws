@@ -30,7 +30,9 @@ flowchart LR
   exports the candidate to ONNX and checks that ONNX Runtime matches PyTorch.
 - **Gating** (`src/gating.py`) promotes the candidate only if its test loss is
   lower than the current model's. Checkpoint, ONNX model and metrics are
-  promoted together.
+  promoted together. After a promotion, `train.yml` updates the Lambda
+  configuration so that warm instances still holding the old model are
+  replaced, then checks that `/health` reports the hash of the new model.
 - **Deploy** (`deploy.yml`) runs the tests, builds a zip package for Lambda,
   ships it through S3 and smoke-tests `/health`. New Lambda instances load the
   current best model from S3 on a cold start.
@@ -45,8 +47,8 @@ flowchart LR
 | | |
 |---|---|
 | Model | 784 → 2048 → 32 → 2048 → 784, about 3.2M parameters, 13.4 MB as ONNX |
-| Test loss (MSE, 10 epochs) | 0.00605 |
-| Anomaly threshold | 0.01816, the 99th percentile of per-image error on the MNIST test set |
+| Test loss (MSE, 15 epochs) | 0.00556 |
+| Anomaly threshold | 0.01695, the 99th percentile of per-image error on the MNIST test set |
 | Lambda package | 50.1 MB zipped, 145 MB unzipped (limit: 250 MB unzipped) |
 | Cold start | about 2 s Lambda init, 3.2 s for the first request from a client |
 | Warm latency, Lambda only | about 20 ms per `/predict` |
