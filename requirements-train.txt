@@ -1,6 +1,6 @@
-torch
-torchvision
-numpy
-tqdm
-argparse
-boto3
+torch==2.7.1
+torchvision==0.22.1
+tqdm==4.70.1
+onnx==1.23.2
+onnxruntime==1.32.0
+boto3==1.44.18

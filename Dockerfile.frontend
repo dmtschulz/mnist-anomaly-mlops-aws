@@ -1,19 +1,20 @@
-# Dockerfile.frontend
+# Gradio UI for local runs (docker compose). The public demo runs the same
+# frontend/app.py as a Gradio Space on Hugging Face, without this image.
 
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 WORKDIR /app
 
-# Copy everything for frontend
 COPY requirements-frontend.txt .
-# Убираем ненужную ссылку на PyTorch, если Frontend его не использует
 RUN pip install --no-cache-dir -r requirements-frontend.txt
 
-# Copy the Streamlit script
-COPY frontend/app.py ./app.py
+COPY frontend/app.py .
 
-# Open standard Streamlit port
-EXPOSE 8501
+RUN useradd --create-home --uid 1000 ui
+USER ui
 
-# Run Streamlit
-CMD ["streamlit", "run", "app.py", "--server.port", "8501", "--server.address", "0.0.0.0"]
+# Gradio listens on localhost by default, which is unreachable from outside
+# the container. API_URL points to the inference API, see docker-compose.yml.
+ENV GRADIO_SERVER_NAME=0.0.0.0 GRADIO_SERVER_PORT=7860
+EXPOSE 7860
+CMD ["python", "app.py"]

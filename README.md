@@ -1,57 +1,120 @@
-# 🧠 MNIST Anomaly Detection MLOps Project: CI/CD Pipeline
+# MNIST anomaly detection: serverless MLOps on AWS
 
-This project demonstrates an **end-to-end MLOps pipeline** for a containerized **PyTorch AutoEncoder** used for anomaly detection in MNIST images. The core achievement is the fully automated and secure Continuous Delivery (CD) pipeline to **AWS EC2**, showcasing mastery of cloud, container, and orchestration technologies.
+An autoencoder trained on MNIST scores how malformed a handwritten digit is by
+how badly it can reconstruct it. The model is small on purpose. The project is
+about the pipeline around it: training in CI, metric-based promotion, ONNX
+export, serverless inference on AWS Lambda and a live demo.
 
----
+**Demo:** https://huggingface.co/spaces/dmtschulz/mnist-anomaly-detection
 
-## ✨ Core Technology Stack
+## Architecture
 
-| Component | Technology | Role |
-| :--- | :--- | :--- |
-| **Model** | PyTorch AutoEncoder (NN with linear layers) | Unsupervised model for anomaly scoring. |
-| **Backend** | **FastAPI**, Docker | Inference API, image preprocessing, and S3 model loading. |
-| **Frontend** | **Streamlit**, Docker | User interface for interaction and visualization (score/heatmap). |
-| **Container Registry** | GitHub Container Registry (GHCR) | Stores all built Docker images. |
-| **CI/CD Orchestration** | **GitHub Actions** | Drives the entire training and deployment workflow. |
-| **Cloud Infrastructure** | AWS EC2, AWS S3 | EC2 (Deployment Host), S3 (Artifact Store, Model and Dataset). |
-| **Secure Deployment** | **AWS Systems Manager (SSM)** | Securely pushes commands to EC2 without exposed SSH ports. |
-| **Deployment Logic** | **Docker Compose** | Defines and manages the multi-container application on the EC2 host. |
+```mermaid
+flowchart LR
+    subgraph GH[GitHub Actions]
+        T["train.yml<br/>train, export ONNX, gate"]
+        D["deploy.yml<br/>test, build zip, update Lambda"]
+    end
+    S3[("S3<br/>models and metrics")]
+    L["AWS Lambda<br/>FastAPI + ONNX Runtime<br/>Function URL"]
+    UI["Gradio UI<br/>Hugging Face Spaces"]
+    U((User))
 
----
+    T -- OIDC --> S3
+    D -- OIDC --> L
+    S3 -- best model on cold start --> L
+    U --> UI -- "POST /predict" --> L
+```
 
-## 🏗️ Architecture and Pipeline Flow
+- **Training** (`train.yml`) runs `src/train.py` on a GitHub-hosted CPU runner,
+  exports the candidate to ONNX and checks that ONNX Runtime matches PyTorch.
+- **Gating** (`src/gating.py`) promotes the candidate only if its test loss is
+  lower than the current model's. Checkpoint, ONNX model and metrics are
+  promoted together.
+- **Deploy** (`deploy.yml`) runs the tests, builds a zip package for Lambda,
+  ships it through S3 and smoke-tests `/health`. New Lambda instances load the
+  current best model from S3 on a cold start.
+- **Inference** uses ONNX Runtime, NumPy and Pillow. There is no PyTorch in the
+  Lambda package, and the inference code depends only on the ONNX graph, not on
+  the model architecture.
+- **Credentials:** GitHub Actions gets short-lived AWS credentials through OIDC.
+  No AWS keys are stored in the repository settings.
 
-The project is structured around two interconnected GitHub Actions pipelines, ensuring reliable and repeatable operations:
+## Numbers
 
-### 1. Training & Artifact Pipeline (CI/CT)
+| | |
+|---|---|
+| Model | 784 → 2048 → 32 → 2048 → 784, about 3.2M parameters, 13.4 MB as ONNX |
+| Test loss (MSE, 10 epochs) | 0.00605 |
+| Anomaly threshold | 0.01816, the 99th percentile of per-image error on the MNIST test set |
+| Lambda package | 50.1 MB zipped, 145 MB unzipped (limit: 250 MB unzipped) |
+| Cold start | about 2 s Lambda init, 3.2 s for the first request from a client |
+| Warm latency, Lambda only | about 20 ms per `/predict` |
+| Warm latency, client in Germany | p50 160 ms, p95 180 ms (100 sequential requests, new TLS connection each) |
+| Cost per 1,000 requests | about $0.0006 beyond the free tier (1024 MB, 21 ms billed) |
+| Tests | 27, no network access (S3 is mocked) |
 
-This pipeline handles model governance and artifact storage:
+Most of the client latency is the network round trip to `eu-north-1`, not the
+model. Latency is measured with `scripts/benchmark.py`.
 
-1.  **Training:** Executes the PyTorch training script.
-2.  **Evaluation & Logging:** Assesses model quality.
-3.  **Artifact Storage:** Uploads the final `best_model.pth` artifact to **AWS S3**.
+## API
 
-### 2. Deployment Pipeline (Continuous Delivery)
+- `GET /health`: `status`, `model_version` (first 12 characters of the ONNX
+  file's SHA-256) and `threshold`. Returns 503 if no model is loaded.
+- `POST /predict` with an image file: `anomaly_score`, `threshold`,
+  `is_anomaly`, plus the reconstruction and an error heatmap as base64 PNGs.
 
-This is the core achievement, demonstrating secure delivery to the production host:
+How to read the heatmap: dark red is the usual blur of an autoencoder; yellow
+and white mark the parts it could not redraw.
 
-1.  **Containerization:** Builds and pushes the latest `backend` (FastAPI) and `frontend` (Streamlit) images to **GHCR**.
-2.  **Targeting:** Dynamically retrieves the **EC2 Instance ID** via AWS tags.
-3.  **Secure Command Delivery:** Sends a complex shell command sequence to the EC2 host via **AWS SSM**.
-4.  **On-Host Execution:** The EC2 host executes the following steps as the secure `ec2-user`:
-    * Creates and sets permissions for the deployment directory (`/opt/mlops-deploy`).
-    * Securely logs into GHCR using a **GitHub Token**.
-    * **Exports all required AWS/S3 environment variables** to the Docker session.
-    * Runs **`docker-compose pull`** and **`docker-compose up -d --remove-orphans`** to automatically roll out the new containers.
+## Run locally
 
----
+With Docker, once `models/model.onnx` exists (see the training steps below), the
+API and the UI start without AWS credentials:
 
-## 🛠️ Key Technical Achievements
+```bash
+docker compose up --build    # UI at http://127.0.0.1:7860, API at http://127.0.0.1:8000
+```
 
-The successful deployment of this pipeline required solving several complex, real-world MLOps challenges:
+Without Docker:
 
-* **IAM & Authorization:** Configured fine-grained AWS IAM roles for the EC2 host to allow secure, credential-less access to S3 artifacts using Boto3, while maintaining the principle of least privilege.
-* **SSM & Permission Handling:** Debugged and finalized the **SSM shell execution logic** to correctly handle Linux permissions (`sudo mkdir`, `chown`) and user switching (`--user ec2-user`), which was crucial for granting the deployed containers necessary filesystem access.
-* **Secrets Management:** Mastered the complex transfer of sensitive data: successfully passing **GitHub Secrets** (e.g., `GITHUB_TOKEN`, `AWS_REGION`) from the GitHub Actions runner environment into the executed **Docker Compose** environment variables on the remote EC2 host.
-* **Application Health:** Diagnosed and corrected application startup flaws, ensuring the FastAPI backend correctly initializes the model from S3 within its Uvicorn **`@app.on_event("startup")`** sequence before accepting traffic.
-* **Networking Security:** Secured the deployment host by relying on **AWS SSM** for command execution and limiting external access solely to the necessary **Streamlit port (8501)** via the **Security Group**.
+```bash
+conda create --name mnist_aws python=3.12
+conda activate mnist_aws
+
+# Training. For an NVIDIA GPU, install torch from the CUDA index instead,
+# for example --index-url https://download.pytorch.org/whl/cu118
+pip install -r requirements-train.txt
+python src/train.py --epochs 10        # writes models/candidate_model.pth and metrics.json
+python src/export_onnx.py              # writes models/model.onnx and checks it against PyTorch
+
+# API, using the local model instead of S3
+pip install -r requirements-backend.txt
+conda env config vars set MODEL_PATH=models/model.onnx -n mnist_aws   # then re-activate the env
+uvicorn app.main:app --port 8000
+
+# UI (API_URL defaults to http://127.0.0.1:8000/)
+pip install -r requirements-frontend.txt
+python frontend/app.py
+
+# Tests
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+## Limitations
+
+- The threshold is calibrated on the same test set that the test loss is
+  reported on. A separate validation split would be cleaner.
+- The first request after an idle period hits a Lambda cold start, and the
+  free Hugging Face Space sleeps when it is not used.
+- The free Hugging Face tier only offers ZeroGPU hardware for Gradio Spaces.
+  `frontend/app.py` therefore defines a placeholder `@spaces.GPU` function that
+  is never called.
+
+## Architecture history
+
+Version 1 ran training and inference on EC2 instances driven through AWS SSM.
+It is preserved in tag
+[`v1.0-ec2-ssm`](https://github.com/dmtschulz/mnist-anomaly-mlops-aws/tree/v1.0-ec2-ssm).
+[ADR 0001](docs/adr/0001-ec2-to-lambda.md) explains why it moved to Lambda.

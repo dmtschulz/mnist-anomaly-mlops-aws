@@ -1,144 +1,82 @@
-# app/main.py (ОБНОВЛЕННЫЙ ДЛЯ S3)
+"""FastAPI inference service. The model runs on ONNX Runtime; no PyTorch."""
 
-import os
-import io
 import base64
+import hashlib
 import logging
-from io import BytesIO
+from contextlib import asynccontextmanager
 
-import torch
-import boto3
-from torchvision import transforms as T
+from fastapi import FastAPI, HTTPException, UploadFile
+from PIL import UnidentifiedImageError
 
-from fastapi import FastAPI, UploadFile, HTTPException
-from fastapi.responses import JSONResponse
-
-from PIL import Image
-from src.train import load_model, loss_fn # Предполагаем, что load_model и loss_fn доступны
-import matplotlib.pyplot as plt
-
+from app.inference import anomaly_score, load_session, preprocess, reconstruct
+from app.model_store import resolve_model
+from app.render import heatmap_png, reconstruction_png
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
-app = FastAPI()
-
-# --- S3 Настройки (ВМЕСТО HF) ---
-S3_BUCKET_NAME = os.environ.get("S3_BUCKET_NAME", "anomaly-mlops-mnist-data")
-MODEL_S3_KEY = "models/best_model.pth"
-LOCAL_MODEL_PATH = "/tmp/best_model.pth" # Временный путь для модели в контейнере
-
-# Device configuration
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-
-model = None
-MODEL_LOADED_SUCCESSFULLY = False
+# Filled once at startup and reused by every request. On Lambda this module
+# stays in memory between warm invocations, so the model is loaded once per
+# cold start.
+state: dict = {}
 
 
-def load_model_from_s3():
-    """Скачивает best_model.pth из S3 и инициализирует модель."""
-    global model
-    global MODEL_LOADED_SUCCESSFULLY
-    
-    if not S3_BUCKET_NAME:
-        log.error("Переменная среды S3_BUCKET_NAME не установлена.")
-        return
-
-    log.info(f"Запуск загрузки модели из S3: s3://{S3_BUCKET_NAME}/{MODEL_S3_KEY}")
-    
+def load_model() -> None:
+    """Load the model into `state`. Failures are logged, not raised."""
     try:
-        # Boto3 автоматически использует IAM Role, прикрепленную к EC2
-        s3 = boto3.client('s3')
-        
-        # Скачиваем модель во временный файл
-        s3.download_file(S3_BUCKET_NAME, MODEL_S3_KEY, LOCAL_MODEL_PATH)
-        log.info("Модель успешно скачана. Инициализация...")
-        
-        # Инициализируем модель и загружаем веса
-        model = load_model(LOCAL_MODEL_PATH)
-        log.info(f"Модель {MODEL_S3_KEY} успешно инициализирована.")
-        MODEL_LOADED_SUCCESSFULLY = True
-        
-    except Exception as e:
-        log.error(f"❌ КРИТИЧЕСКАЯ ОШИБКА ЗАГРУЗКИ МОДЕЛИ: {e}")
-        MODEL_LOADED_SUCCESSFULLY = False
+        model_path, metrics = resolve_model()
+        state["session"] = load_session(model_path)
+        state["metrics"] = metrics
+        # Hash of the ONNX file: identifies exactly which model is served.
+        state["model_version"] = hashlib.sha256(model_path.read_bytes()).hexdigest()[:12]
+        log.info("Model %s loaded", state["model_version"])
+    except Exception:
+        # Keep the service up so /health can report the failure with a 503.
+        log.exception("Model failed to load")
 
 
-@app.on_event("startup")
-async def startup_event():
-    log.info("Запуск startup event: Инициализация модели.")
-    load_model_from_s3()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Used by uvicorn. On Lambda, app/lambda_handler.py loads the model instead.
+    load_model()
+    yield
+    state.clear()
 
 
-# Transformations
-transform = T.Compose([
-    T.Grayscale(num_output_channels=1),
-    T.Resize((28, 28)),
-    T.ToTensor()
-])
+app = FastAPI(title="MNIST anomaly detection", lifespan=lifespan)
 
 
-# --- HEALTH CHECK ---
+def _require_model():
+    if "session" not in state:
+        raise HTTPException(status_code=503, detail="Model is not loaded")
+    return state["session"]
+
+
 @app.get("/health")
-def health_check():
-    # Проверяем, удалось ли загрузить модель
-    if not MODEL_LOADED_SUCCESSFULLY:
-        raise HTTPException(status_code=503, detail="Model service unavailable: Failed to load best_model.pth from S3.")
-    return {"status": "ok", "model_source": "S3", "model_key": MODEL_S3_KEY}
+def health():
+    _require_model()
+    return {
+        "status": "ok",
+        "model_version": state["model_version"],
+        "threshold": state["metrics"].get("threshold"),
+    }
 
-# --- PREDICT ENDPOINT ---
-@app.post("/predict", summary="Predict anomaly score from image")
-async def predict(file: UploadFile):
-    # Добавляем проверку, чтобы избежать сбоя, если модель не загружена
-    if not MODEL_LOADED_SUCCESSFULLY:
-        raise HTTPException(status_code=503, detail="Model service unavailable. Cannot perform inference.")
-        
+
+@app.post("/predict")
+def predict(file: UploadFile):
+    session = _require_model()
     try:
-        # ... (Остальной код инференса остается без изменений) ...
-        contents = await file.read()
-        image = Image.open(io.BytesIO(contents)).convert("L")
-        image = transform(image)
-        image = image.unsqueeze(0).to(DEVICE)
+        batch = preprocess(file.file.read())
+    except UnidentifiedImageError:
+        raise HTTPException(status_code=400, detail="File is not a readable image")
 
-        with torch.no_grad():
-            decoded = model(image)
-            score = loss_fn(decoded, image).item()
-            diff = (decoded - image).squeeze().cpu().numpy() ** 2
-
-        # Create heatmap image
-        fig, ax = plt.subplots()
-        ax.imshow(diff, cmap="hot")
-        ax.axis("off")
-        buf = BytesIO()
-        plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0)
-        plt.close(fig)
-        buf.seek(0)
-
-        # Encode to base64
-        heatmap_b64 = base64.b64encode(buf.read()).decode("utf-8")
-
-        # Create reconstructed image
-        decoded_img = decoded.squeeze().cpu().numpy()
-
-        # Visualize the decoded image as png
-        fig2, ax2 = plt.subplots()
-        ax2.imshow(decoded_img, cmap="gray")
-        ax2.axis("off")
-        buf2 = BytesIO()
-        plt.savefig(buf2, format="png", bbox_inches="tight", pad_inches=0)
-        plt.close(fig2)
-        buf2.seek(0)
-
-        # Decode to base64
-        decoded_b64 = base64.b64encode(buf2.read()).decode("utf-8")
-
-        # Return everything as JSON
-        return JSONResponse(content={
-            "anomaly_score": score,
-            "heatmap": heatmap_b64,
-            "decoded_image": decoded_b64
-        })
-
-    except Exception as e:
-        log.error(f"Prediction error: {e}")
-        raise HTTPException(status_code=500, detail=f"Unexpected error during prediction: {str(e)}")
+    reconstruction = reconstruct(session, batch)
+    score = anomaly_score(batch, reconstruction)
+    threshold = state["metrics"].get("threshold")
+    return {
+        "anomaly_score": score,
+        "threshold": threshold,
+        "is_anomaly": None if threshold is None else score > threshold,
+        "decoded_image": base64.b64encode(reconstruction_png(reconstruction)).decode(),
+        "heatmap": base64.b64encode(heatmap_png(batch, reconstruction)).decode(),
+    }

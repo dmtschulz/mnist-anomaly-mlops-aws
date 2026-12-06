@@ -1,10 +1,9 @@
-fastapi
-uvicorn
-torch
-torchvision
-tqdm
-matplotlib
-numpy
-python-multipart
-pillow
-boto3
+fastapi==0.165.0
+uvicorn==0.55.0
+python-multipart==0.0.34
+onnxruntime==1.32.0
+numpy==2.5.5
+pillow==13.0.0
+mangum==0.22.0
+# boto3 is not listed: the Lambda runtime ships it, and local runs use MODEL_PATH.
+# Install it separately only to load the model from S3 outside Lambda.

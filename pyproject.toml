@@ -1,0 +1,9 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Lets tests import the app package from the repository root.
+pythonpath = ["."]
+filterwarnings = [
+    # Raised inside mangum (asyncio.get_event_loop without a running loop).
+    # Harmless on Python 3.12, which is the Lambda runtime used here.
+    "ignore:There is no current event loop:DeprecationWarning:mangum",
+]

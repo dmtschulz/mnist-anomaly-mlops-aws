@@ -1,25 +1,19 @@
-# Dockerfile.backend
+# Inference API for local runs (docker compose). Production runs the same
+# app/ code on AWS Lambda from a zip package, see scripts/build_lambda_zip.py.
 
-FROM python:3.11-slim
+FROM python:3.12-slim
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends gcc g++ && \
-    rm -rf /var/lib/apt/lists/*
-
-# Working directory
 WORKDIR /app
 
-# Copy reqs and install them
 COPY requirements-backend.txt .
-RUN pip install --no-cache-dir \
-    -r requirements-backend.txt \
-    --extra-index-url https://download.pytorch.org/whl/cpu
+RUN pip install --no-cache-dir -r requirements-backend.txt
 
-# Copy code and model for inference
-# (Copy only what is needed for API - train.py and Streamlit are not needed)
-COPY app/ ./app/ 
-COPY src/ ./src/
+# Inference needs only app/: no training code, no PyTorch.
+COPY app/ ./app/
 
-# Run FastAPI on standard port (80)
-EXPOSE 5000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "5000"]
+RUN useradd --create-home --uid 1000 api
+USER api
+
+# The model comes from MODEL_PATH (a mounted file) or from S3, see app/model_store.py.
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

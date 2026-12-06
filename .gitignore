@@ -5,3 +5,6 @@ data/MNIST
 models/
 .DS_Store
 .hf_cache_data/
+
+outputs/
+build/

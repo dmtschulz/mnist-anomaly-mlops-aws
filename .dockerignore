@@ -1,0 +1,8 @@
+# Allow-list: the images need only the app code and its requirements.
+# Everything else (data, models, build output, .git) stays out of the build context.
+*
+!app/
+!frontend/
+!requirements-backend.txt
+!requirements-frontend.txt
+**/__pycache__
