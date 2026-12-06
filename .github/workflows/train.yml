@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 30
     env:
       S3_BUCKET: ${{ vars.S3_BUCKET }}
+      FUNCTION_NAME: mnist-anomaly-api
 
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +55,28 @@ jobs:
       - name: Promote candidate if it is better
         id: gate
         run: python src/gating.py --s3-bucket "$S3_BUCKET"
+
+      # Lambda loads the best model from S3 on a cold start, so warm instances
+      # keep serving the old one. Any configuration change retires them.
+      - name: Roll out the promoted model to Lambda
+        if: steps.gate.outputs.promoted == 'true'
+        run: |
+          # --environment replaces all variables, so merge into the current ones.
+          variables=$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
+            --query 'Environment.Variables' --output json \
+            | jq -c --arg run "$GITHUB_RUN_ID" '(. // {}) + {MODEL_ROLLOUT: $run}')
+          aws lambda update-function-configuration --function-name "$FUNCTION_NAME" \
+            --environment "{\"Variables\": $variables}" > /dev/null
+          aws lambda wait function-updated --function-name "$FUNCTION_NAME"
+
+      - name: Check that Lambda serves the promoted model
+        if: steps.gate.outputs.promoted == 'true'
+        run: |
+          # /health reports the first 12 characters of the served ONNX file's SHA-256.
+          expected=$(sha256sum models/model.onnx | cut -c1-12)
+          served=$(curl --fail --silent --retry 3 "${{ vars.FUNCTION_URL }}health" | jq -r .model_version)
+          echo "Expected $expected, Lambda serves $served"
+          [ "$served" = "$expected" ]
 
       - name: Summary
         run: |
