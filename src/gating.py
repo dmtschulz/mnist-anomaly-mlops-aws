@@ -1,6 +1,8 @@
 """Promote the candidate model in S3 if it beats the current best one.
 
-Models are compared by test loss (lower is better). On promotion the
+Models are compared by validation loss (lower is better); the test set is only
+for reporting. Validation losses are comparable because train.py cuts the same
+validation split every time (fixed --seed and --val-size). On promotion the
 candidate checkpoint, ONNX model and metrics are copied over the "best" keys
 together, so the API never serves a model with another model's threshold.
 
@@ -56,9 +58,14 @@ def gate(s3, bucket: str) -> bool:
         raise RuntimeError(f"No candidate metrics at s3://{bucket}/{CANDIDATE_METRICS_KEY}")
     best = read_json(s3, bucket, BEST_METRICS_KEY)
 
-    candidate_loss = candidate["test_loss"]
-    best_loss = None if best is None else best["test_loss"]
-    log.info("Candidate test loss: %.6f, best: %s", candidate_loss, best_loss)
+    candidate_loss = candidate["val_loss"]
+    best_loss = None if best is None else best.get("val_loss")
+    if best is not None and best_loss is None:
+        # Models trained before the validation split have only a test loss,
+        # which is not comparable. Their threshold was calibrated on the test
+        # set, so replacing them is the intended outcome.
+        log.warning("The current model has no validation loss, replacing it")
+    log.info("Candidate val loss: %.6f, best: %s", candidate_loss, best_loss)
 
     if not should_promote(candidate_loss, best_loss):
         log.info("Candidate is not better, keeping the current model")
