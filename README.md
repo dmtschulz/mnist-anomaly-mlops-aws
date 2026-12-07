@@ -28,8 +28,9 @@ flowchart LR
 
 - **Training** (`train.yml`) runs `src/train.py` on a GitHub-hosted CPU runner,
   exports the candidate to ONNX and checks that ONNX Runtime matches PyTorch.
-- **Gating** (`src/gating.py`) promotes the candidate only if its test loss is
-  lower than the current model's. Checkpoint, ONNX model and metrics are
+- **Gating** (`src/gating.py`) promotes the candidate only if its validation
+  loss is lower than the current model's. The test set is used only for the
+  numbers below. Checkpoint, ONNX model and metrics are
   promoted together. After a promotion, `train.yml` updates the Lambda
   configuration so that warm instances still holding the old model are
   replaced, then checks that `/health` reports the hash of the new model.
@@ -47,14 +48,15 @@ flowchart LR
 | | |
 |---|---|
 | Model | 784 → 2048 → 32 → 2048 → 784, about 3.2M parameters, 13.4 MB as ONNX |
-| Test loss (MSE, 15 epochs) | 0.00556 |
-| Anomaly threshold | 0.01695, the 99th percentile of per-image error on the MNIST test set |
+| Test loss (MSE, 15 epochs) | 0.00608 |
+| Anomaly threshold | 0.01883, the 99th percentile of per-image error on a validation split (5,000 images cut from the training set) |
+| False positive rate on the test set | 0.86% of normal test digits score above the threshold (target: 1%) |
 | Lambda package | 50.1 MB zipped, 145 MB unzipped (limit: 250 MB unzipped) |
 | Cold start | about 2 s Lambda init, 3.2 s for the first request from a client |
 | Warm latency, Lambda only | about 20 ms per `/predict` |
 | Warm latency, client in Germany | p50 160 ms, p95 180 ms (100 sequential requests, new TLS connection each) |
 | Cost per 1,000 requests | about $0.0006 beyond the free tier (1024 MB, 21 ms billed) |
-| Tests | 27, no network access (S3 is mocked) |
+| Tests | 28, no network access (S3 is mocked) |
 
 Most of the client latency is the network round trip to `eu-north-1`, not the
 model. Latency is measured with `scripts/benchmark.py`.
@@ -106,8 +108,9 @@ pytest -q
 
 ## Limitations
 
-- The threshold is calibrated on the same test set that the test loss is
-  reported on. A separate validation split would be cleaner.
+- All MNIST digits are normal, so only the false positive rate can be
+  measured. How many real anomalies the model misses is unknown without
+  labelled anomalies.
 - The first request after an idle period hits a Lambda cold start, and the
   free Hugging Face Space sleeps when it is not used.
 - The free Hugging Face tier only offers ZeroGPU hardware for Gradio Spaces.
